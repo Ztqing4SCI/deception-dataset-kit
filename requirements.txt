@@ -1,0 +1,19 @@
+# Core split engine
+scikit-learn
+
+# Media conversion (frames, audio WAV, AV spectrograms)
+# Note: moviepy<2 is required because moviepy.editor was removed in 2.x.
+opencv-python
+moviepy<2
+librosa
+matplotlib
+numpy
+scikit-image
+
+# Optional: MTCNN face alignment (--extract-faces)
+tflite-runtime
+tqdm
+
+# Optional: YouTube downloading (download dolos / download boxoflies)
+# Also requires system ffmpeg and ffprobe on PATH.
+yt-dlp
