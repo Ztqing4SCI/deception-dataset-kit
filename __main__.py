@@ -51,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     convert_parser = action_subparsers.add_parser(
         "convert",
-        help="Convert a source dataset into the project crop layout.",
+        help="Convert a source dataset into the unified crop layout.",
         description="Convert a source dataset into visual/, audio/, and JSON annotations.",
     )
     convert_datasets = convert_parser.add_subparsers(
@@ -62,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
     for spec in DATASETS.values():
         sub = convert_datasets.add_parser(
             spec.name,
-            help=f"Convert {spec.display_name} into the project crop layout.",
+            help=f"Convert {spec.display_name} into the unified crop layout.",
             description=f"Convert {spec.display_name} into visual/, audio/, and split JSON files.",
         )
         spec.add_convert_args(sub)
