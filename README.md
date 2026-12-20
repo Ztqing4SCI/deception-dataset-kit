@@ -1,7 +1,7 @@
 # deception-dataset-kit
 
-[https://img.shields.io/badge/python-3.10%2B-blue]
-[https://img.shields.io/badge/license-MIT-green]
+[[https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white]](https://www.python.org/downloads/)
+[[https://img.shields.io/badge/License-MIT-green.svg]](LICENSE)
 
 Standalone CLI toolkit for downloading, converting, and splitting five multimodal deception detection benchmark datasets into a unified crop layout.
 
