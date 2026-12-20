@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 
 from core.args import add_common_conversion_args, validate_common_conversion_args
 from core.media.faces import build_face_cropper
+from core.media.ffmpeg import cut_clip_with_ffmpeg, prefer_system_ffmpeg, resolve_executable
 from core.media.frames import read_frame_count
 from core.media.pipeline import (
     ConversionStats,
@@ -35,6 +37,11 @@ from datasets.boxoflies.manifest import (
     subject_ids_for_segments,
 )
 from datasets.boxoflies.split import split_boxoflies
+from datasets.boxoflies.video_map import (
+    DEFAULT_BOXOFLIES_VIDEO_SOURCES_NAME,
+    BoxOfLiesVideoMap,
+    load_boxoflies_video_map_layers,
+)
 
 
 def outputs_complete_for_segment(
@@ -60,19 +67,42 @@ def outputs_complete_for_segment(
     return is_complete, frame_count, face_count
 
 
-def clip_segment(source_video_path: Path, start_ms: int, end_ms: int, output_path: Path) -> None:
-    from moviepy.video.io.ffmpeg_tools import ffmpeg_extract_subclip
-
-    start_seconds = start_ms / 1000.0
-    end_seconds = end_ms / 1000.0
-    if output_path.exists():
-        output_path.unlink()
-    ffmpeg_extract_subclip(
-        str(source_video_path),
-        start_seconds,
-        end_seconds,
-        targetname=str(output_path),
+@lru_cache(maxsize=1)
+def resolve_clip_tools() -> tuple[str, str, str | None]:
+    """Resolve ffmpeg/ffprobe with the same libx264 preference as `download boxoflies`."""
+    ffmpeg = resolve_executable("ffmpeg", None)
+    ffprobe = resolve_executable("ffprobe", None)
+    return prefer_system_ffmpeg(
+        ffmpeg,
+        ffprobe,
+        ffmpeg_explicit=False,
+        ffprobe_explicit=False,
     )
+
+
+def clip_segment(source_video_path: Path, start_ms: int, end_ms: int, output_path: Path) -> None:
+    """Cut a Box of Lies utterance clip with the shared 25 fps libx264 normalization."""
+    if end_ms <= start_ms:
+        raise ValueError(f"Box of Lies clip range must be positive: {start_ms}-{end_ms}ms.")
+    if not source_video_path.is_file():
+        raise FileNotFoundError(f"Box of Lies source video not found: {source_video_path}")
+
+    ffmpeg, ffprobe, _note = resolve_clip_tools()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    status, message = cut_clip_with_ffmpeg(
+        ffmpeg=ffmpeg,
+        ffprobe=ffprobe,
+        input_value=str(source_video_path),
+        output_path=output_path,
+        start_seconds=start_ms / 1000.0,
+        duration_seconds=(end_ms - start_ms) / 1000.0,
+        overwrite=True,
+    )
+    if status == "error_ffmpeg":
+        raise RuntimeError(
+            f"Could not cut Box of Lies clip {output_path.name} from {source_video_path} "
+            f"({start_ms}-{end_ms}ms): {message}"
+        )
     if not output_path.is_file():
         raise RuntimeError(f"Could not create Box of Lies clip: {output_path}")
 
@@ -182,6 +212,41 @@ def resolve_fallback_video_root(dataset_root: Path, video_root: Path | None) -> 
     return None
 
 
+def resolve_fallback_video_map(
+    dataset_root: Path,
+    video_root: Path,
+    video_map_path: Path | None,
+) -> BoxOfLiesVideoMap | None:
+    """Load title -> YouTube ID mappings for manifest-free direct conversion.
+
+    Persisted download metadata (``boxoflies_video_sources.json``) is read from
+    the dataset root and the video root; an explicit ``--video-map`` file is
+    layered on top so its entries take precedence.
+    """
+    layers: list[Path] = []
+    for candidate in (
+        dataset_root / DEFAULT_BOXOFLIES_VIDEO_SOURCES_NAME,
+        video_root / DEFAULT_BOXOFLIES_VIDEO_SOURCES_NAME,
+    ):
+        if candidate.is_file() and candidate not in layers:
+            layers.append(candidate)
+
+    if video_map_path is not None:
+        explicit_path = video_map_path.expanduser().resolve()
+        if not explicit_path.is_file():
+            raise FileNotFoundError(
+                f"Box of Lies --video-map file not found: {explicit_path}. Expected a JSON object "
+                "mapping EAF media titles to YouTube IDs or video file paths."
+            )
+        if explicit_path in layers:
+            layers.remove(explicit_path)
+        layers.append(explicit_path)
+
+    if not layers:
+        return None
+    return load_boxoflies_video_map_layers(layers)
+
+
 def validate_manifest_clips(segments: list[BoxOfLiesSegment], manifest_path: Path) -> None:
     missing: list[str] = []
     for segment in segments:
@@ -216,6 +281,18 @@ def add_convert_args(parser: argparse.ArgumentParser) -> None:
         help=(
             "Optional full-video directory used only when no manifest is available. "
             "Defaults to <dataset-root>/videos when that directory exists."
+        ),
+    )
+    parser.add_argument(
+        "--video-map",
+        type=Path,
+        default=None,
+        help=(
+            "Optional title-to-YouTube-ID map used only for direct full-video conversion "
+            "without a manifest. Accepts a JSON object {\"<EAF media title>\": \"<YouTube ID "
+            "or video path>\"} or a boxoflies_video_sources.json / boxoflies_segments.json "
+            "file; entries override persisted download metadata read from "
+            f"<dataset-root>/{DEFAULT_BOXOFLIES_VIDEO_SOURCES_NAME}."
         ),
     )
     parser.add_argument(
@@ -261,9 +338,19 @@ def run_convert(args: argparse.Namespace) -> int:
                 "Run `python . download boxoflies` first, or pass --video-root "
                 "for direct full-video conversion."
             )
-        segments = collect_boxoflies_segments(annotations_dir, video_root=video_root)
-        samples = as_source_samples(segments)
+        video_map = resolve_fallback_video_map(dataset_root, video_root, args.video_map)
         print(f"Manifest not found; converting directly from full videos under: {video_root}")
+        if video_map is not None and video_map.source_paths:
+            print(
+                "Using Box of Lies title map: "
+                + ", ".join(str(path) for path in video_map.source_paths)
+            )
+        segments = collect_boxoflies_segments(
+            annotations_dir,
+            video_root=video_root,
+            video_map=video_map,
+        )
+        samples = as_source_samples(segments)
         stats = convert_boxoflies_segments(segments=segments, output_root=output_root, args=args)
 
     payload = build_dataset_payload(samples, subject_ids=subject_ids_for_segments(segments))

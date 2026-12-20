@@ -200,7 +200,7 @@ def collect_dolos_samples(dataset_root: Path, metadata_xlsx: Path) -> list[Sampl
             )
         )
 
-    if not samples:
+    if not video_paths:
         raise RuntimeError(f"No videos found under: {clips_root}")
     if missing_metadata:
         preview = ", ".join(missing_metadata[:10])
@@ -210,6 +210,8 @@ def collect_dolos_samples(dataset_root: Path, metadata_xlsx: Path) -> list[Sampl
             else f", ... and {len(missing_metadata) - 10} more"
         )
         raise ValueError(f"DOLOS metadata is missing converted clip ids: {preview}{suffix}")
+    if not samples:
+        raise RuntimeError(f"No usable DOLOS clips found under: {clips_root}")
     if duplicate_clips:
         preview = ", ".join(duplicate_clips[:10])
         suffix = (

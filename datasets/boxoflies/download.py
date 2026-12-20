@@ -33,6 +33,10 @@ from datasets.boxoflies.manifest import (
     load_boxoflies_manifest,
     write_boxoflies_manifest,
 )
+from datasets.boxoflies.video_map import (
+    DEFAULT_BOXOFLIES_VIDEO_SOURCES_NAME,
+    write_boxoflies_video_sources,
+)
 
 
 @dataclass(frozen=True)
@@ -214,31 +218,39 @@ def rebase_manifest_segments(
 
 def ensure_manifest_segments(args: argparse.Namespace) -> list[BoxOfLiesSegment]:
     if args.manifest.is_file() and not args.refresh_manifest:
-        return rebase_manifest_segments(
+        manifest_segments = rebase_manifest_segments(
             load_boxoflies_manifest(args.manifest, args.dataset_root),
             source_dir=args.source_dir,
             clips_dir=args.clips_dir,
         )
-
-    raw_segments = collect_boxoflies_segments(args.annotations_dir)
-    playlist_entries = read_playlist_entries(args.yt_dlp, args.playlist_url)
-    matched_segments = rebase_manifest_segments(
-        match_segments_to_playlist(
-            raw_segments,
-            playlist_entries,
+    else:
+        raw_segments = collect_boxoflies_segments(args.annotations_dir)
+        playlist_entries = read_playlist_entries(args.yt_dlp, args.playlist_url)
+        manifest_segments = rebase_manifest_segments(
+            match_segments_to_playlist(
+                raw_segments,
+                playlist_entries,
+                source_dir=args.source_dir,
+                clips_dir=args.clips_dir,
+            ),
             source_dir=args.source_dir,
             clips_dir=args.clips_dir,
-        ),
-        source_dir=args.source_dir,
-        clips_dir=args.clips_dir,
-    )
-    write_boxoflies_manifest(
-        matched_segments,
-        manifest_path=args.manifest,
-        dataset_root=args.dataset_root,
+        )
+        write_boxoflies_manifest(
+            manifest_segments,
+            manifest_path=args.manifest,
+            dataset_root=args.dataset_root,
+            playlist_url=args.playlist_url,
+        )
+
+    # Persist title -> YouTube ID aliases so manifest-free direct conversion can
+    # resolve EAF playlist titles to the downloaded <youtube_id>.mp4 files.
+    write_boxoflies_video_sources(
+        manifest_segments,
+        sources_path=args.dataset_root / DEFAULT_BOXOFLIES_VIDEO_SOURCES_NAME,
         playlist_url=args.playlist_url,
     )
-    return matched_segments
+    return manifest_segments
 
 
 def select_segments(

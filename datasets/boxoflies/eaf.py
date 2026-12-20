@@ -16,6 +16,11 @@ from datasets.boxoflies.manifest import (
     normalize_boxoflies_label,
     normalize_text,
 )
+from datasets.boxoflies.video_map import (
+    DEFAULT_BOXOFLIES_VIDEO_SOURCES_NAME,
+    BoxOfLiesVideoMap,
+    looks_like_video_reference,
+)
 
 
 BOX_OF_LIES_EAF_PATTERN = re.compile(r"^(?P<index>\d+)\.BoL\.An\.Tr$", re.IGNORECASE)
@@ -197,12 +202,37 @@ def build_video_indices(
     return exact_index, compact_index, compact_collisions
 
 
+def resolve_youtube_id_video_path(
+    youtube_id: str,
+    video_root: Path,
+    exact_index: dict[str, Path],
+    compact_index: dict[str, Path],
+    compact_collisions: dict[str, list[Path]],
+) -> Path | None:
+    for extension in sorted(VIDEO_EXTENSIONS):
+        exact_match = exact_index.get(f"{youtube_id}{extension}".lower())
+        if exact_match is not None:
+            return exact_match
+
+    compact_key = compact_name(youtube_id)
+    if compact_key in compact_collisions:
+        matches = [compact_index[compact_key], *compact_collisions[compact_key]]
+        preview = ", ".join(str(match) for match in matches[:5])
+        suffix = "" if len(matches) <= 5 else f", ... and {len(matches) - 5} more"
+        raise ValueError(
+            f"Ambiguous Box of Lies video matches for YouTube ID {youtube_id!r} under {video_root}: "
+            f"{preview}{suffix}"
+        )
+    return compact_index.get(compact_key)
+
+
 def resolve_source_video_path(
     media_name: str,
     video_root: Path,
     exact_index: dict[str, Path],
     compact_index: dict[str, Path],
     compact_collisions: dict[str, list[Path]],
+    video_map: BoxOfLiesVideoMap | None = None,
 ) -> Path:
     exact_match = exact_index.get(media_name.lower())
     if exact_match is not None:
@@ -222,8 +252,55 @@ def resolve_source_video_path(
     if compact_match is not None:
         return compact_match
 
+    if video_map is not None:
+        reference = video_map.resolve_reference(media_name)
+        if reference is not None:
+            if looks_like_video_reference(reference):
+                mapped_path = Path(reference).expanduser()
+                if mapped_path.is_file():
+                    return mapped_path
+                raise FileNotFoundError(
+                    f"Box of Lies video map maps {media_name!r} to video file {mapped_path}, "
+                    "which does not exist."
+                )
+            mapped_path = resolve_youtube_id_video_path(
+                reference,
+                video_root,
+                exact_index,
+                compact_index,
+                compact_collisions,
+            )
+            if mapped_path is not None:
+                return mapped_path
+            raise FileNotFoundError(
+                f"Box of Lies video map maps {media_name!r} to YouTube ID {reference!r}, but no "
+                f"matching video file was found under {video_root} (expected {reference}.mp4)."
+            )
+
     raise FileNotFoundError(
-        f"Could not find Box of Lies source video {media_name!r} under {video_root}."
+        f"Could not find Box of Lies source video {media_name!r} under {video_root}: no video "
+        "file matches this title and no title map entry resolves it."
+    )
+
+
+def boxoflies_video_resolution_hint(video_map: BoxOfLiesVideoMap | None) -> str:
+    base = (
+        "Box of Lies EAF annotations reference playlist titles, while downloaded full videos are "
+        "named <youtube_id>.mp4. "
+    )
+    if video_map is not None and video_map.source_paths:
+        loaded = ", ".join(str(path) for path in video_map.source_paths)
+        return (
+            base
+            + f"Loaded title map(s): {loaded}. Add the unresolved titles to --video-map "
+            "as a JSON object {\"<EAF media title>\": \"<YouTube ID or video path>\"}, or "
+            f"regenerate {DEFAULT_BOXOFLIES_VIDEO_SOURCES_NAME} with `python . download boxoflies`."
+        )
+    return (
+        base
+        + "Provide a title map with --video-map <json> (a JSON object mapping each EAF media "
+        "title to its YouTube ID or video path), run `python . download boxoflies` to persist "
+        f"{DEFAULT_BOXOFLIES_VIDEO_SOURCES_NAME}, or place title-named video files under the video root."
     )
 
 
@@ -234,6 +311,7 @@ def segment_id(conversation_index: int, utterance_index: int, speaker_role: str)
 def collect_boxoflies_segments(
     annotations_dir: Path,
     video_root: Path | None = None,
+    video_map: BoxOfLiesVideoMap | None = None,
 ) -> list[BoxOfLiesSegment]:
     if not annotations_dir.is_dir():
         raise FileNotFoundError(f"Box of Lies annotation directory not found: {annotations_dir}")
@@ -247,6 +325,7 @@ def collect_boxoflies_segments(
         exact_index, compact_index, compact_collisions = build_video_indices(video_root)
 
     segments: list[BoxOfLiesSegment] = []
+    unresolved_media: dict[str, str] = {}
     eaf_paths = sorted(annotations_dir.glob("*.eaf"))
     if not eaf_paths:
         raise RuntimeError(f"No EAF files found under: {annotations_dir}")
@@ -256,14 +335,18 @@ def collect_boxoflies_segments(
         root = ET.parse(eaf_path).getroot()
         media_name = media_filename_from_eaf(root, eaf_path)
         source_video_path = None
-        if video_root is not None:
-            source_video_path = resolve_source_video_path(
-                media_name,
-                video_root,
-                exact_index,
-                compact_index,
-                compact_collisions,
-            )
+        if video_root is not None and media_name not in unresolved_media:
+            try:
+                source_video_path = resolve_source_video_path(
+                    media_name,
+                    video_root,
+                    exact_index,
+                    compact_index,
+                    compact_collisions,
+                    video_map=video_map,
+                )
+            except FileNotFoundError as exc:
+                unresolved_media[media_name] = str(exc)
         guest_name = parse_guest_name_from_media_name(media_name)
         slots = time_slots_by_id(root, eaf_path)
         veracity_intervals = [
@@ -317,5 +400,13 @@ def collect_boxoflies_segments(
                     source_video_path=source_video_path,
                 )
             )
+
+    if unresolved_media:
+        details = "\n".join(f"- {message}" for message in unresolved_media.values())
+        hint = boxoflies_video_resolution_hint(video_map)
+        raise FileNotFoundError(
+            f"Could not resolve {len(unresolved_media)} Box of Lies source video(s) under "
+            f"{video_root}:\n{details}\nHint: {hint}"
+        )
 
     return segments

@@ -88,13 +88,62 @@ def match_protocol_names(
     return matched_ids, missing_names
 
 
+DEFAULT_PROTOCOL_DIR_NAME = "Training_Protocols"
+
+
+def dolos_protocol_dir_candidates(
+    dataset_root: Path | None,
+    dataset_json: Path | None,
+) -> list[Path]:
+    """Return candidate default protocol directories in resolution order."""
+    candidates: list[Path] = []
+    if dataset_root is not None:
+        candidates.append(dataset_root.expanduser().resolve() / DEFAULT_PROTOCOL_DIR_NAME)
+        return candidates
+    if dataset_json is not None:
+        json_dir = dataset_json.expanduser().resolve().parent
+        candidates.append(json_dir / DEFAULT_PROTOCOL_DIR_NAME)
+        # Crop outputs commonly sit next to the source dataset, e.g.
+        # Deception/DOLOS-crop/dataset.json -> Deception/DOLOS/Training_Protocols.
+        if json_dir.name.lower().endswith("-crop"):
+            source_dir_name = json_dir.name[: -len("-crop")]
+            if source_dir_name:
+                candidates.append(
+                    json_dir.parent / source_dir_name / DEFAULT_PROTOCOL_DIR_NAME
+                )
+    unique_candidates: list[Path] = []
+    for candidate in candidates:
+        if candidate not in unique_candidates:
+            unique_candidates.append(candidate)
+    return unique_candidates
+
+
+def resolve_dolos_protocol_dir(
+    protocol_dir: Path | None,
+    dataset_root: Path | None,
+    dataset_json: Path | None,
+) -> Path | None:
+    """Resolve the DOLOS protocol directory from explicit args or defaults."""
+    if protocol_dir is not None:
+        return protocol_dir.expanduser().resolve()
+    for candidate in dolos_protocol_dir_candidates(dataset_root, dataset_json):
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
 def annotate_dolos_protocol(
     payload: dict[str, Any],
     output_dir: Path,
     protocol_dir: Path | None,
 ) -> dict[str, Any]:
     if protocol_dir is None:
-        raise ValueError("--protocol-dir is required when using DOLOS protocol splits.")
+        raise ValueError(
+            "Could not resolve a DOLOS protocol directory for --split-strategy protocol. "
+            "Pass --protocol-dir /path/to/DOLOS/Training_Protocols, pass --dataset-root "
+            "/path/to/DOLOS (expects <dataset-root>/Training_Protocols), or place "
+            "Training_Protocols/ next to --dataset-json."
+        )
     if not protocol_dir.is_dir():
         raise FileNotFoundError(f"DOLOS protocol directory not found: {protocol_dir}")
 
@@ -217,8 +266,19 @@ def add_split_args(parser: argparse.ArgumentParser) -> None:
         type=Path,
         default=None,
         help=(
-            "DOLOS split directory containing train_foldN.csv/test_foldN.csv "
-            "or trainN.csv/testN.csv (required for --split-strategy protocol)."
+            "DOLOS split directory containing train_foldN.csv/test_foldN.csv or "
+            "trainN.csv/testN.csv. Optional: defaults to <dataset-root>/Training_Protocols "
+            "when --dataset-root is given, otherwise Training_Protocols/ next to "
+            "--dataset-json (or in the sibling source directory of a *-crop dataset JSON)."
+        ),
+    )
+    parser.add_argument(
+        "--dataset-root",
+        type=Path,
+        default=None,
+        help=(
+            "Optional DOLOS source dataset root. Used to locate the default protocol "
+            "directory <dataset-root>/Training_Protocols when --protocol-dir is omitted."
         ),
     )
     parser.add_argument(
@@ -232,7 +292,11 @@ def add_split_args(parser: argparse.ArgumentParser) -> None:
 def run_split(args: argparse.Namespace) -> int:
     dataset_json = args.dataset_json.expanduser().resolve()
     output_dir = args.output_dir.expanduser().resolve()
-    protocol_dir = args.protocol_dir.expanduser().resolve() if args.protocol_dir else None
+    protocol_dir = resolve_dolos_protocol_dir(
+        protocol_dir=args.protocol_dir,
+        dataset_root=args.dataset_root,
+        dataset_json=dataset_json,
+    )
 
     base_payload = load_base_payload(dataset_json, output_dir)
     write_split_outputs(

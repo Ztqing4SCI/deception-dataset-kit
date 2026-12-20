@@ -35,6 +35,7 @@ from core.splits import (
 
 TRUTH_TO_LABEL = {"1": "Truthful", "0": "Deceptive"}
 REQUIRED_COLUMNS = ("run", "truth", "usernum", "video")
+RESTRICTED_BAGOFLIES_SUBJECT = "User_12"
 
 
 def normalize_subject_id(value: str) -> str:
@@ -109,16 +110,44 @@ def collect_bagoflies_samples(
     return samples, subject_ids
 
 
-def apply_subject_exclusions(
-    samples: list[Sample],
-    subject_ids: dict[str, str],
-    exclude_subjects: list[str] | None,
-) -> tuple[list[Sample], dict[str, str]]:
+def parse_subject_exclusions(exclude_subjects: list[str] | None) -> set[str]:
     requested: set[str] = set()
     for value in exclude_subjects or []:
         for part in str(value).split(","):
             if part.strip():
                 requested.add(normalize_subject_id(part))
+    return requested
+
+
+def resolve_subject_exclusions(
+    known_subjects: set[str],
+    exclude_subjects: list[str] | None,
+    include_user12: bool = False,
+) -> list[str]:
+    """Combine the default User_12 license exclusion with explicit exclusions.
+
+    User_12 is excluded by default. ``include_user12=True`` removes only that
+    implicit default; explicit ``--exclude-subject`` values always win, so
+    including User_12 while also excluding 12/User_12 still excludes it.
+    """
+    explicit = parse_subject_exclusions(exclude_subjects)
+    unknown = sorted(explicit - known_subjects)
+    if unknown:
+        raise ValueError(
+            "--exclude-subject not found in Annotations.csv: " + ", ".join(unknown)
+        )
+    requested = set(explicit)
+    if not include_user12 and RESTRICTED_BAGOFLIES_SUBJECT in known_subjects:
+        requested.add(RESTRICTED_BAGOFLIES_SUBJECT)
+    return sorted(requested, key=subject_natural_key)
+
+
+def apply_subject_exclusions(
+    samples: list[Sample],
+    subject_ids: dict[str, str],
+    exclude_subjects: list[str] | None,
+) -> tuple[list[Sample], dict[str, str]]:
+    requested = parse_subject_exclusions(exclude_subjects)
     if not requested:
         return samples, subject_ids
 
@@ -130,7 +159,10 @@ def apply_subject_exclusions(
         )
     kept_samples = [sample for sample in samples if subject_ids[sample.video_id] not in requested]
     if not kept_samples:
-        raise RuntimeError("All Bag-of-Lies samples were excluded.")
+        raise RuntimeError(
+            "All Bag-of-Lies samples were excluded. User_12 is excluded by default under the "
+            "official license unless --include-user12 is passed."
+        )
     kept_ids = {
         video_id: subject_id
         for video_id, subject_id in subject_ids.items()
@@ -261,10 +293,24 @@ def add_convert_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         metavar="SUBJECT",
         help=(
-            "Subject to exclude from the converted dataset; accepts usernum (12) or "
-            "subject id (User_12). Repeatable. The official Bag-of-Lies license forbids "
-            "using User_12 in any publication or derived work, so research conversion "
-            "should pass --exclude-subject 12."
+            "Additional subject to exclude from the converted dataset; accepts usernum (12) "
+            "or subject id (User_12). Repeatable or comma-separated. Explicit exclusions "
+            "always win, even with --include-user12. User_12 is excluded by default because "
+            "the official Bag-of-Lies license forbids using User_12 in any publication or "
+            "derived work."
+        ),
+    )
+    parser.add_argument(
+        "--include-user12",
+        dest="include_user12",
+        action="store_true",
+        help=(
+            "Explicitly re-include subject User_12, who is excluded by default under the "
+            "official Bag-of-Lies license (which forbids using User_12 in any publication or "
+            "derived work). Use only to reproduce legacy reference outputs or for specially "
+            "approved research; the caller is responsible for license compliance. Explicit "
+            "--exclude-subject values still win: --include-user12 with --exclude-subject 12 "
+            "keeps User_12 excluded."
         ),
     )
 
@@ -275,7 +321,12 @@ def run_convert(args: argparse.Namespace) -> int:
     output_root = args.output_root.expanduser().resolve()
 
     samples, subject_ids = collect_bagoflies_samples(dataset_root)
-    samples, subject_ids = apply_subject_exclusions(samples, subject_ids, args.exclude_subject)
+    excluded_subjects = resolve_subject_exclusions(
+        set(subject_ids.values()),
+        args.exclude_subject,
+        include_user12=bool(getattr(args, "include_user12", False)),
+    )
+    samples, subject_ids = apply_subject_exclusions(samples, subject_ids, excluded_subjects)
     output_root.mkdir(parents=True, exist_ok=True)
 
     stats = convert_samples(samples=samples, output_root=output_root, args=args)
