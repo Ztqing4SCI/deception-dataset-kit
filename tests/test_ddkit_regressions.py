@@ -37,6 +37,20 @@ from datasets.dolos.split import resolve_dolos_protocol_dir
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FFMPEG = shutil.which("ffmpeg")
 FFPROBE = shutil.which("ffprobe")
+
+
+def _has_moviepy_editor() -> bool:
+    """Return True when moviepy 1.x with the moviepy.editor module is installed.
+
+    ``find_spec("moviepy.editor")`` raises ModuleNotFoundError when the parent
+    ``moviepy`` package is absent, so the lookup is guarded.
+    """
+    try:
+        return importlib.util.find_spec("moviepy.editor") is not None
+    except ModuleNotFoundError:
+        return False
+
+
 MEDIA_NAME = "14. Box of Lies with Kerry Washington.mp4"
 YT_ID = "rH-_H5t6HVM"
 
@@ -479,8 +493,8 @@ class TestBoxOfLiesFallbackClipNormalization(unittest.TestCase):
     FFMPEG
     and FFPROBE
     and importlib.util.find_spec("cv2") is not None
-    and importlib.util.find_spec("moviepy") is not None,
-    "ffmpeg, ffprobe, OpenCV, and moviepy are required",
+    and _has_moviepy_editor(),
+    "ffmpeg, ffprobe, OpenCV, and moviepy (<2, with moviepy.editor) are required",
 )
 class TestBoxOfLiesFallbackCLI(unittest.TestCase):
     def test_fallback_cli_with_real_name_layout_and_video_map(self) -> None:

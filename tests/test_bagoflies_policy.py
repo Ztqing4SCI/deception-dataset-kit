@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -16,9 +17,25 @@ from datasets import bagoflies
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-REAL_BAG_ROOT = Path.home() / "datasets" / "Deception" / "Bag"
+_BAG_OF_LIES_ROOT_ENV = os.environ.get("BAG_OF_LIES_ROOT", "").strip()
+REAL_BAG_ROOT: Path | None = (
+    Path(_BAG_OF_LIES_ROOT_ENV).expanduser() if _BAG_OF_LIES_ROOT_ENV else None
+)
 FFMPEG = shutil.which("ffmpeg")
 FFPROBE = shutil.which("ffprobe")
+
+
+def _has_moviepy_editor() -> bool:
+    """Return True when moviepy 1.x with the moviepy.editor module is installed.
+
+    ``find_spec("moviepy.editor")`` raises ModuleNotFoundError when the parent
+    ``moviepy`` package is absent, so the lookup is guarded.
+    """
+    try:
+        return importlib.util.find_spec("moviepy.editor") is not None
+    except ModuleNotFoundError:
+        return False
+
 
 KNOWN_SUBJECTS = {"User_0", "User_5", "User_12", "User_21"}
 
@@ -149,11 +166,12 @@ class TestBagOfLiesCLIHelp(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    (REAL_BAG_ROOT / "Annotations.csv").is_file(),
-    "real Bag-of-Lies dataset is not available",
+    REAL_BAG_ROOT is not None and (REAL_BAG_ROOT / "Annotations.csv").is_file(),
+    "BAG_OF_LIES_ROOT is not set or does not point to a directory containing Annotations.csv",
 )
 class TestRealBagAnnotationsCounts(unittest.TestCase):
     def test_full_real_annotations_325_to_315_and_35_to_34(self) -> None:
+        assert REAL_BAG_ROOT is not None
         samples, subject_ids = bagoflies.collect_bagoflies_samples(REAL_BAG_ROOT)
         known_subjects = set(subject_ids.values())
         self.assertEqual(len(samples), 325)
@@ -208,8 +226,8 @@ class TestRealBagAnnotationsCounts(unittest.TestCase):
     FFMPEG
     and FFPROBE
     and importlib.util.find_spec("cv2") is not None
-    and importlib.util.find_spec("moviepy") is not None,
-    "ffmpeg, ffprobe, OpenCV, and moviepy are required",
+    and _has_moviepy_editor(),
+    "ffmpeg, ffprobe, OpenCV, and moviepy (<2, with moviepy.editor) are required",
 )
 class TestBagOfLiesConvertCLI(unittest.TestCase):
     # (usernum, run, truth): User_5 x2, User_12 x2, User_21 x2, User_33 x1.

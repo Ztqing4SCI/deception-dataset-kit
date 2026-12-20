@@ -11,7 +11,11 @@ numpy
 scikit-image
 
 # Optional: MTCNN face alignment (--extract-faces)
-tflite-runtime
+# tflite-runtime is intentionally not installed by default: wheels are not
+# available for every Python or platform combination (for example Python 3.12+
+# or Apple Silicon), and pip can stall trying to build it from source. Install
+# it separately only when you enable --extract-faces on a supported platform:
+#   pip install tflite-runtime
 tqdm
 
 # Optional: YouTube downloading (download dolos / download boxoflies)
